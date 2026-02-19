@@ -69,10 +69,10 @@ def run_pipeline(
                 "Live data fetching requires openaq package. "
                 "Install with: pip install openaq python-dotenv"
             )
-        print("\n=== Fetching Live Data from OpenAQ API ===")
+        print("\n=== Fetching Live Data from WAQI API ===")
         try:
             df = fetch_delhi_aqi(hours_back=168, use_historical_fallback=True)
-            print(f"Fetched {len(df)} records from OpenAQ\n")
+            print(f"Fetched {len(df)} records from WAQI\n")
         except Exception as e:
             print(f"Error fetching live data: {e}")
             print("Falling back to CSV data...")
@@ -82,11 +82,12 @@ def run_pipeline(
                     "Please provide data_path or fix API configuration."
                 )
             df = load_data(data_path)
-        df, scaler = preprocess(df)
-        # For live data, load existing model and predict
+            df, _ = preprocess(df) # Only preprocess if falling back to raw CSV
+            
+        # For live data, predict directly (predict() handles its own preprocessing)
         from predict import predict, predict_proba
         from evaluate import load_model_and_encoder
-        model, encoder = load_model_and_encoder()
+        _, encoder = load_model_and_encoder()
         predictions = predict(df)
         probabilities = predict_proba(df)
         
@@ -96,6 +97,22 @@ def run_pipeline(
             top3 = sorted(zip(encoder.classes_, probs), key=lambda x: x[1], reverse=True)[:3]
             print(f"  Top 3: {', '.join(f'{cls}: {prob:.1%}' for cls, prob in top3)}")
         return df
+
+    # Full pipeline: Load -> Label -> Preprocess -> Train -> Evaluate
+    print("\n=== Running Source Identification Pipeline ===")
+    df = load_data(data_path)
+    df = add_labels(df)
+    df, scaler = preprocess(df)
+    
+    model, encoder, X_test, y_test = run_training(df, scaler=scaler)
+    
+    if evaluate:
+        print("\n=== Evaluating Model ===")
+        evaluate_on_data(X_test, y_test)
+        run_classification_report(X_test, y_test, model, encoder)
+    
+    print("\nPipeline completed. Model saved to artifacts/")
+    return df
 
 
 def main():
@@ -128,28 +145,128 @@ def main():
 
     if args.synthetic:
         np.random.seed(42)
-        n = 500
-        months = np.random.choice([1, 2, 5, 6, 10, 11], size=n)
-        dates = pd.to_datetime(
-            [f"2020-{m:02d}-{(d % 28) + 1}" for m, d in zip(months, np.random.randint(1, 28, n))]
-        )
-        df = pd.DataFrame({
-            "date": dates,
-            "PM25": np.clip(np.random.lognormal(2, 1, n), 10, 500),
-            "PM10": np.clip(np.random.lognormal(2.5, 1, n), 20, 600),
-            "wind_dir": np.random.uniform(0, 360, n),
-            "wind_speed": np.random.uniform(0, 15, n),
-            "fire_count": np.random.poisson(3, n),
-            "co": np.clip(np.random.lognormal(7, 1, n), 500, 5000),
-            "no": np.clip(np.random.lognormal(1, 1.5, n), 0.1, 100),
-            "no2": np.clip(np.random.lognormal(3, 0.8, n), 10, 150),
-            "o3": np.clip(np.random.lognormal(2, 1, n), 1, 100),
-            "so2": np.clip(np.random.lognormal(2.5, 1, n), 5, 200),
-            "nh3": np.clip(np.random.lognormal(1.5, 1.2, n), 1, 60),
+        n = 1000
+        # Distribution: Traffic 48%, Road Dust 15%, Industry 9%, Construction 8%, Stubble 5%, Mixed 15%
+        # total = 1000
+        
+        all_dfs = []
+        
+        # Traffic (480 samples) - Baseline for Delhi
+        t_count = 480
+        m = np.random.choice(range(1, 13), size=t_count)
+        df_t = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM25": np.random.uniform(60, 200, t_count),
+            "PM10": np.random.uniform(100, 300, t_count), # ratio > 0.5
+            "fire_count": np.zeros(t_count),
+            "no2": np.random.uniform(20, 120, t_count), # Above baseline
+            "so2": np.random.uniform(2, 12, t_count), # Below industry
+            "nh3": np.random.uniform(5, 20, t_count), # Below stubble
+            "co": np.random.uniform(500, 1500, t_count),
+            "no": np.random.uniform(2, 40, t_count),
+            "o3": np.random.uniform(10, 50, t_count),
+            "wind_speed": np.random.uniform(2, 8, t_count),
+            "wind_dir": np.random.uniform(0, 360, t_count),
         })
-        # Adjust for weak supervision: stubble (Oct/Nov + fires + high NH3)
-        df.loc[months >= 10, "fire_count"] += 8
-        df.loc[months >= 10, "nh3"] *= 1.5
+        df_t["PM10"] = df_t["PM25"] / np.random.uniform(0.55, 0.8, t_count)
+        all_dfs.append(df_t)
+
+        # Road Dust (150 samples) - Coarse particles
+        rd_count = 150
+        m = np.random.choice(range(1, 13), size=rd_count)
+        df_rd = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM10": np.random.uniform(250, 600, rd_count),
+            "fire_count": np.zeros(rd_count),
+            "no2": np.random.uniform(5, 30, rd_count),
+            "so2": np.random.uniform(2, 8, rd_count),
+            "nh3": np.random.uniform(2, 12, rd_count),
+            "co": np.random.uniform(300, 1000, rd_count),
+            "no": np.random.uniform(1, 10, rd_count),
+            "o3": np.random.uniform(20, 70, rd_count),
+            "wind_speed": np.random.uniform(5, 12, rd_count),
+            "wind_dir": np.random.uniform(0, 360, rd_count),
+        })
+        df_rd["PM25"] = df_rd["PM10"] * np.random.uniform(0.15, 0.3, rd_count)
+        all_dfs.append(df_rd)
+
+        # Industry (90 samples) - High SO2
+        i_count = 90
+        m = np.random.choice(range(1, 13), size=i_count)
+        df_i = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM25": np.random.uniform(50, 250, i_count),
+            "PM10": np.random.uniform(150, 450, i_count),
+            "fire_count": np.zeros(i_count),
+            "no2": np.random.uniform(10, 40, i_count),
+            "so2": np.random.uniform(15, 60, i_count), # High SO2
+            "nh3": np.random.uniform(2, 15, i_count),
+            "co": np.random.uniform(400, 2000, i_count),
+            "no": np.random.uniform(5, 30, i_count),
+            "o3": np.random.uniform(5, 40, i_count),
+            "wind_speed": np.random.uniform(2, 6, i_count),
+            "wind_dir": np.random.uniform(0, 360, i_count),
+        })
+        all_dfs.append(df_i)
+
+        # Construction (80 samples) - Seasonal coarse particles
+        c_count = 80
+        m = np.random.choice([2, 3, 4, 5, 6, 10, 11, 12], size=c_count)
+        df_c = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM10": np.random.uniform(200, 450, c_count),
+            "fire_count": np.zeros(c_count),
+            "no2": np.random.uniform(40, 65, c_count),
+            "so2": np.random.uniform(5, 12, c_count),
+            "nh3": np.random.uniform(5, 20, c_count),
+            "co": np.random.uniform(600, 1200, c_count),
+            "no": np.random.uniform(10, 50, c_count),
+            "o3": np.random.uniform(10, 50, c_count),
+            "wind_speed": np.random.uniform(2, 8, c_count),
+            "wind_dir": np.random.uniform(0, 360, c_count),
+        })
+        df_c["PM25"] = df_c["PM10"] * np.random.uniform(0.35, 0.44, c_count)
+        all_dfs.append(df_c)
+
+        # Stubble (100 samples) - Seasonal biomass
+        s_count = 100
+        m = np.random.choice([10, 11], size=s_count)
+        df_s = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM25": np.random.uniform(250, 600, s_count),
+            "PM10": np.random.uniform(300, 800, s_count),
+            "fire_count": np.random.uniform(5, 30, s_count),
+            "no2": np.random.uniform(10, 30, s_count),
+            "so2": np.random.uniform(5, 12, s_count),
+            "nh3": np.random.uniform(30, 100, s_count), # High NH3
+            "co": np.random.uniform(1000, 4000, s_count),
+            "no": np.random.uniform(2, 20, s_count),
+            "o3": np.random.uniform(10, 80, s_count),
+            "wind_speed": np.random.uniform(1, 5, s_count),
+            "wind_dir": np.random.uniform(0, 360, s_count),
+        })
+        all_dfs.append(df_s)
+
+        # Mixed (100 samples) - Low values / Fallback
+        mi_count = 100
+        m = np.random.choice(range(1, 13), size=mi_count)
+        df_mi = pd.DataFrame({
+            "date": pd.to_datetime([f"2023-{mo:02d}-{(i % 28) + 1}" for i, mo in enumerate(m)]),
+            "PM25": np.random.uniform(10, 80, mi_count),
+            "PM10": np.random.uniform(20, 100, mi_count),
+            "fire_count": np.zeros(mi_count),
+            "no2": np.random.uniform(2, 12, mi_count), # Below Traffic baseline
+            "so2": np.random.uniform(1, 10, mi_count),
+            "nh3": np.random.uniform(1, 12, mi_count),
+            "co": np.random.uniform(100, 800, mi_count),
+            "no": np.random.uniform(1, 10, mi_count),
+            "o3": np.random.uniform(5, 40, mi_count),
+            "wind_speed": np.random.uniform(5, 15, mi_count),
+            "wind_dir": np.random.uniform(0, 360, mi_count),
+        })
+        all_dfs.append(df_mi)
+
+        df = pd.concat(all_dfs).sample(frac=1).reset_index(drop=True)
         synthetic_path = os.path.join(ensure_artifacts_dir(), "synthetic_data.csv")
         df.to_csv(synthetic_path, index=False)
         data_path = synthetic_path

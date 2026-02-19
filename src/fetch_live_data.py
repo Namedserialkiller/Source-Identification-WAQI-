@@ -3,22 +3,19 @@ import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 import requests
+from dotenv import load_dotenv
 
-# OpenAQ API base URL
-BASE_URL = "https://api.openaq.org/v2"
+load_dotenv()
 
-# Delhi city coordinates (approximate bounding box)
-DELHI_BOUNDS = {
-    'min_lat': 28.4,
-    'max_lat': 28.9,
-    'min_lon': 76.8,
-    'max_lon': 77.4
-}
+import time
 
+# WAQI API base URL
+BASE_URL = "https://api.waqi.info/feed/delhi/"
+WAQI_API_KEY = os.getenv("WAQI_API_KEY")
 
 def fetch_delhi_aqi(hours_back=24, use_historical_fallback=True):
     """
-    Fetch recent Delhi AQI data from OpenAQ API.
+    Fetch recent Delhi AQI data from WAQI API.
 
     Args:
         hours_back: Number of hours to look back for data.
@@ -28,58 +25,67 @@ def fetch_delhi_aqi(hours_back=24, use_historical_fallback=True):
         DataFrame with Delhi air quality measurements.
     """
     try:
-        # Fetch latest measurements for Delhi
+        if not WAQI_API_KEY:
+            raise Exception("WAQI_API_KEY not set")
+
         params = {
-            'city': 'Delhi',
-            'limit': 100,
-            'has_geo': True
+            "token": WAQI_API_KEY
         }
 
-        response = requests.get(f"{BASE_URL}/latest", params=params, timeout=30)
+        max_retries = 3
+        retry_delay = 2 # seconds
+        
+        data = None
+        for attempt in range(max_retries):
+            try:
+                response = requests.get(BASE_URL, params=params, timeout=30)
+                response.raise_for_status()
+                data = response.json()
+                if data.get("status") != "ok":
+                    raise Exception(f"WAQI API returned error: {data.get('data')}")
+                break
+            except (requests.exceptions.RequestException, Exception) as e:
+                if attempt < max_retries - 1:
+                    print(f"Connection attempt {attempt+1} failed ({e}). Retrying in {retry_delay}s...")
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
+                else:
+                    raise e
 
-        if response.status_code != 200:
-            raise Exception(f"OpenAQ API error: {response.status_code}")
+        if not data:
+            raise Exception("Failed to fetch data from WAQI API")
 
-        data = response.json()
+        # Extract data
+        waqi_data = data["data"]
+        iaqi = waqi_data["iaqi"]
+        timestamp = waqi_data["time"]["v"]
+        date = datetime.fromtimestamp(timestamp)
+        city_info = waqi_data["city"]
+        lat, lon = city_info["geo"]
 
-        if 'results' not in data or not data['results']:
+        records = []
+        for param, info in iaqi.items():
+            record = {
+                'date': date,
+                'location': city_info["name"],
+                'parameter': param,
+                'value': info["v"],
+                'unit': 'µg/m³',  # Assuming, WAQI uses µg/m³
+                'latitude': lat,
+                'longitude': lon
+            }
+            records.append(record)
+
+        if not records:
             if use_historical_fallback:
                 print("No live data available, using historical fallback...")
                 return fetch_delhi_aqi_historical(hours_back)
             else:
-                raise Exception("No data available from OpenAQ")
-
-        # Process results
-        records = []
-        for result in data['results']:
-            location = result['location']
-            coordinates = result.get('coordinates', {})
-            measurements = result.get('measurements', [])
-
-            for measurement in measurements:
-                record = {
-                    'date': measurement['lastUpdated'],
-                    'location': location,
-                    'parameter': measurement['parameter'],
-                    'value': measurement['value'],
-                    'unit': measurement['unit'],
-                    'latitude': coordinates.get('latitude'),
-                    'longitude': coordinates.get('longitude')
-                }
-                records.append(record)
-
-        if not records:
-            if use_historical_fallback:
-                return fetch_delhi_aqi_historical(hours_back)
-            else:
-                raise Exception("No measurement data found")
+                raise Exception("No data available from WAQI")
 
         df = pd.DataFrame(records)
 
-        # Convert date
-        df['date'] = pd.to_datetime(df['date'])
-
-        # Filter recent data
+        # Filter recent data (though WAQI is current, so all recent)
         cutoff = datetime.utcnow() - timedelta(hours=hours_back)
         df = df[df['date'] >= cutoff]
 
@@ -122,7 +128,7 @@ def fetch_delhi_aqi(hours_back=24, use_historical_fallback=True):
         df_pivot['wind_speed'] = 0.0
         df_pivot['fire_count'] = 0
 
-        print(f"Fetched {len(df_pivot)} recent records from OpenAQ")
+        print(f"Fetched {len(df_pivot)} recent records from WAQI")
 
         return df_pivot
 

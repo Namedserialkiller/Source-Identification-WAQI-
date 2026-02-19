@@ -1,6 +1,6 @@
-# OpenAQ API Integration
+# WAQI API Integration
 
-This project supports real-time air quality data fetching from the OpenAQ API for Delhi pollution source identification.
+This project supports real-time air quality data fetching from the WAQI API for Delhi pollution source identification.
 
 ## Setup
 
@@ -9,14 +9,14 @@ This project supports real-time air quality data fetching from the OpenAQ API fo
    pip install -r requirements.txt
    ```
 
-2. **Get OpenAQ API Key:**
-   - Sign up at https://openaq.org/
-   - Get your API key from the dashboard
+2. **Get WAQI API Key:**
+   - Sign up at https://aqicn.org/api/
+   - Get your API token from the dashboard
 
 3. **Configure API Key:**
    - Create a `.env` file in the project root:
    ```
-   OPENAQ_API_KEY=your_actual_api_key_here
+   WAQI_API_KEY=your_actual_api_key_here
    ```
    - **Important:** Never commit the `.env` file to version control (it's in `.gitignore`)
 
@@ -24,7 +24,7 @@ This project supports real-time air quality data fetching from the OpenAQ API fo
 
 ### Training with Live Data
 
-Train the model using live data from OpenAQ:
+Train the model using live data from WAQI:
 ```bash
 cd src
 python main.py --live
@@ -56,21 +56,21 @@ python main.py "path/to/data.csv"
 The system handles several error scenarios:
 
 1. **Missing API Key:** Falls back to CSV if provided, or raises clear error
-2. **401 Unauthorized:** Raises `UnauthorizedError` with instructions
-3. **Missing Parameters:** Fills with historical Delhi means (from training dataset)
+2. **API Failure:** Falls back to synthetic historical data for prediction
+3. **Missing Parameters:** Fills with 0 or historical means
 4. **API Timeout/Failure:** Falls back to historical means for prediction
 
 ## Data Format
 
-The OpenAQ API data is automatically mapped to the expected format:
+The WAQI API data is automatically mapped to the expected format:
 - `pm25` → `pm2_5`
 - `pm10` → `pm10`
 - `co`, `no2`, `o3`, `so2`, `nh3`, `no` → same names
 
-Missing parameters are filled with historical means from the Delhi dataset.
+Missing parameters are filled with 0.
 
 ## Notes
 
-- The API queries Delhi area (coordinates: 28.6139, 77.2090) with 50km radius
+- The API queries Delhi city data
 - Default lookback period: 24 hours for training, 1 hour for prediction
 - Timestamps are preserved for month-based heuristics (stubble burning detection)
